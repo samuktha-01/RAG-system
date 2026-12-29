@@ -4,8 +4,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from chunking import chunk_pages
-from config import TOP_K
+from citations import build_citations
+from confidence import INSUFFICIENT_CONTEXT_MESSAGE, evaluate_confidence
+from config import BM25_TOP_K, HYBRID_TOP_K, RERANK_TOP_K, RRF_K, VECTOR_TOP_K
 from embedding_service import GeminiServiceError, generate_embedding
+from hybrid_retriever import retrieve_hybrid
 from logging_config import get_logger, log_event
 from pdf_extractor import (
     CorruptedPDFError,
@@ -15,13 +18,13 @@ from pdf_extractor import (
     ScannedPDFError,
     extract_pages_from_pdf,
 )
-from rag_service import build_context, generate_answer
+from rag_service import build_cited_context, generate_answer
+from reranker import RerankerError, rerank_candidates
 from schemas import (
     ErrorResponse,
     HealthResponse,
     QueryRequest,
     QueryResponse,
-    SourceChunk,
     UploadResponse,
 )
 from validators import validate_and_read_pdf
@@ -29,13 +32,12 @@ from vector_store import (
     DocumentNotFoundError,
     VectorStoreError,
     generate_document_id,
-    search_embeddings,
     store_embeddings,
 )
 
 logger = get_logger("rag_system.api")
 
-app = FastAPI(title="AI Resume Assistant API", version="1.1.0")
+app = FastAPI(title="AI Resume Assistant API", version="2.0.0")
 
 
 @app.exception_handler(HTTPException)
@@ -152,7 +154,7 @@ async def upload_resume(file: UploadFile = File(...)) -> UploadResponse:
 
 
 def _execute_document_query(document_id: str, question: str) -> QueryResponse:
-    """Run isolated RAG retrieval and answer generation for a specific document_id."""
+    """Run hybrid retrieval, reranking, confidence gating, citations, and Gemini generation."""
     cleaned_doc_id = document_id.strip()
     cleaned_question = question.strip()
 
@@ -174,10 +176,14 @@ def _execute_document_query(document_id: str, question: str) -> QueryResponse:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     try:
-        results = search_embeddings(
+        hybrid_candidates = retrieve_hybrid(
+            query=cleaned_question,
             query_embedding=query_embedding,
-            top_k=TOP_K,
             document_id=cleaned_doc_id,
+            vector_top_k=VECTOR_TOP_K,
+            bm25_top_k=BM25_TOP_K,
+            hybrid_top_k=HYBRID_TOP_K,
+            rrf_k=RRF_K,
         )
     except DocumentNotFoundError as exc:
         log_event(
@@ -200,19 +206,46 @@ def _execute_document_query(document_id: str, question: str) -> QueryResponse:
         )
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    documents = (results.get("documents") or [[]])[0]
-    metadatas = (results.get("metadatas") or [[]])[0]
-    ids = (results.get("ids") or [[]])[0]
+    try:
+        reranked = rerank_candidates(
+            query=cleaned_question,
+            candidates=hybrid_candidates,
+            top_k=RERANK_TOP_K,
+        )
+    except RerankerError as exc:
+        log_event(
+            logger,
+            logging.WARNING,
+            "reranker_fallback",
+            document_id=cleaned_doc_id,
+            error_type=type(exc).__name__,
+        )
+        reranked = hybrid_candidates[:RERANK_TOP_K]
 
-    context = build_context(documents)
-    if not context:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No relevant chunks found for document '{cleaned_doc_id}'.",
+    confidence = evaluate_confidence(query=cleaned_question, candidates=reranked)
+    if not confidence.is_sufficient:
+        log_event(
+            logger,
+            logging.INFO,
+            "insufficient_context",
+            document_id=cleaned_doc_id,
+            confidence_score=confidence.score,
+            reason=confidence.reason,
+            status_code=200,
+        )
+        return QueryResponse(
+            document_id=cleaned_doc_id,
+            question=cleaned_question,
+            context=[],
+            answer=INSUFFICIENT_CONTEXT_MESSAGE,
+            sources=[],
+            insufficient_context=True,
+            confidence_score=confidence.score,
         )
 
+    context_str = build_cited_context(reranked)
     try:
-        answer = generate_answer(cleaned_question, context)
+        answer = generate_answer(cleaned_question, context_str)
     except GeminiServiceError as exc:
         log_event(
             logger,
@@ -223,25 +256,16 @@ def _execute_document_query(document_id: str, question: str) -> QueryResponse:
         )
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    sources: list[SourceChunk] = []
-    for idx, chunk_text_value in enumerate(documents):
-        meta = metadatas[idx] if idx < len(metadatas) and isinstance(metadatas[idx], dict) else {}
-        chunk_id = ids[idx] if idx < len(ids) else None
-        sources.append(
-            SourceChunk(
-                chunk_id=chunk_id,
-                page_number=meta.get("page_number"),
-                chunk_index=meta.get("chunk_index"),
-                text=chunk_text_value,
-            )
-        )
+    sources = build_citations(reranked)
+    documents = [item.get("text", "") for item in reranked]
 
     log_event(
         logger,
         logging.INFO,
         "document_queried",
         document_id=cleaned_doc_id,
-        retrieved_chunks=len(documents),
+        retrieved_chunks=len(reranked),
+        confidence_score=confidence.score,
         status_code=200,
     )
 
@@ -251,6 +275,8 @@ def _execute_document_query(document_id: str, question: str) -> QueryResponse:
         context=documents,
         answer=answer,
         sources=sources,
+        insufficient_context=False,
+        confidence_score=confidence.score,
     )
 
 

@@ -4,6 +4,7 @@ PyPDF2
 pymupdf
 google-genai
 chromadb
+rank-bm25
 streamlit
 python-dotenv
 python-multipart

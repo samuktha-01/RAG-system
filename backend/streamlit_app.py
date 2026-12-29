@@ -2,10 +2,15 @@ import streamlit as st
 import time
 
 from chunking import chunk_pages
+from citations import build_citations
+from confidence import INSUFFICIENT_CONTEXT_MESSAGE, evaluate_confidence
+from config import BM25_TOP_K, HYBRID_TOP_K, RERANK_TOP_K, RRF_K, VECTOR_TOP_K
 from embedding_service import generate_embedding
+from hybrid_retriever import retrieve_hybrid
 from pdf_extractor import extract_pages_from_pdf
-from vector_store import generate_document_id, store_embeddings, search_embeddings
-from rag_service import build_context, generate_answer
+from reranker import rerank_candidates
+from vector_store import generate_document_id, store_embeddings
+from rag_service import build_cited_context, generate_answer
 
 
 # --------------------------------------------------
@@ -365,54 +370,46 @@ with col1:
 
 
                         # ----------------------------------
-                        # SEARCH CHROMADB
+                        # HYBRID SEARCH & RERANKING
                         # ----------------------------------
 
-                        results = search_embeddings(
-                            question_embedding,
-                            top_k=3,
+                        hybrid_candidates = retrieve_hybrid(
+                            query=question,
+                            query_embedding=question_embedding,
                             document_id=st.session_state.document_id,
+                            vector_top_k=VECTOR_TOP_K,
+                            bm25_top_k=BM25_TOP_K,
+                            hybrid_top_k=HYBRID_TOP_K,
+                            rrf_k=RRF_K,
+                        )
+
+                        reranked = rerank_candidates(
+                            query=question,
+                            candidates=hybrid_candidates,
+                            top_k=RERANK_TOP_K,
+                        )
+
+                        confidence = evaluate_confidence(
+                            query=question,
+                            candidates=reranked,
                         )
 
 
                         # ----------------------------------
-                        # GET DOCUMENTS
+                        # CHECK CONFIDENCE & CONTEXT
                         # ----------------------------------
 
-                        if (
-                            results
-                            and results.get("documents")
-                            and len(results["documents"]) > 0
-                        ):
-
-                            relevant_chunks = results["documents"][0]
-
-                        else:
-
-                            relevant_chunks = []
-
-
-                        # ----------------------------------
-                        # CREATE CONTEXT
-                        # ----------------------------------
-
-                        context = build_context(
-                            relevant_chunks
-                        )
-
-
-                        # ----------------------------------
-                        # CHECK CONTEXT
-                        # ----------------------------------
-
-                        if not context:
+                        if not confidence.is_sufficient:
 
                             st.warning(
-                                "⚠️ No relevant information "
-                                "found in your resume."
+                                f"⚠️ {INSUFFICIENT_CONTEXT_MESSAGE}"
                             )
 
                         else:
+
+                            context = build_cited_context(
+                                reranked
+                            )
 
                             # ------------------------------
                             # GENERATE AI ANSWER
@@ -422,6 +419,8 @@ with col1:
                                 question,
                                 context
                             )
+
+                            citations = build_citations(reranked)
 
 
                             # ------------------------------
@@ -441,8 +440,16 @@ with col1:
 
 
                             # ------------------------------
-                            # SOURCE CONTEXT
+                            # SOURCE CITATIONS & CONTEXT
                             # ------------------------------
+
+                            st.markdown("**📌 Sources:**")
+                            for src in citations:
+                                st.markdown(
+                                    f"- `{src.filename or 'resume.pdf'}` — "
+                                    f"Page {src.page_number or '?'}, "
+                                    f"Chunk {src.chunk_index if src.chunk_index is not None else '?'}"
+                                )
 
                             with st.expander(
                                 "📚 View Source Context",
@@ -454,16 +461,19 @@ with col1:
                                 )
 
 
-                                for i, chunk in enumerate(
-                                    relevant_chunks,
+                                for i, src in enumerate(
+                                    citations,
                                     1
                                 ):
 
                                     st.markdown(
-                                        f"**Chunk {i}:**"
+                                        f"**Chunk {i} "
+                                        f"({src.filename or 'resume.pdf'}, "
+                                        f"Page {src.page_number or '?'}, "
+                                        f"Index {src.chunk_index if src.chunk_index is not None else '?'}):**"
                                     )
 
-                                    st.text(chunk)
+                                    st.text(src.text)
 
                                     st.divider()
 

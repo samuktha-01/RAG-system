@@ -1,0 +1,64 @@
+{
+  "resumes": [
+    {
+      "id": "alice_ml",
+      "filename": "alice_ml_resume.pdf",
+      "pages": [
+        "Alice Chen\nSenior Machine Learning Engineer\nSkills: Python, PyTorch, FastAPI, ChromaDB, Docker, Kubernetes.\nExperience:\nAcme AI Labs (2022-2025): Built hybrid RAG pipelines with BM25 and dense embeddings.",
+        "Education:\nM.S. in Computer Science, Stanford University (2020).\nCertifications: AWS Certified Machine Learning Specialty."
+      ]
+    },
+    {
+      "id": "bob_backend",
+      "filename": "bob_backend_resume.pdf",
+      "pages": [
+        "Bob Martinez\nBackend Software Engineer\nSkills: Go, PostgreSQL, Redis, gRPC, Terraform, React.\nExperience:\nCloudScale Inc (2021-2025): Designed high-throughput payment microservices handling 10k RPS.",
+        "Education:\nB.S. in Software Engineering, University of Texas at Austin (2019)."
+      ]
+    }
+  ],
+  "questions": [
+    {
+      "resume_id": "alice_ml",
+      "question": "What programming languages and frameworks does Alice Chen use?",
+      "expected_keywords": ["Python", "PyTorch", "FastAPI"],
+      "ground_truth_facts": ["Python", "PyTorch", "FastAPI", "ChromaDB"],
+      "is_unanswerable": false
+    },
+    {
+      "resume_id": "alice_ml",
+      "question": "Where did Alice Chen earn her master's degree?",
+      "expected_keywords": ["Stanford University", "2020"],
+      "ground_truth_facts": ["M.S. in Computer Science", "Stanford University"],
+      "is_unanswerable": false
+    },
+    {
+      "resume_id": "alice_ml",
+      "question": "What is Alice Chen's current salary?",
+      "expected_keywords": [],
+      "ground_truth_facts": [],
+      "is_unanswerable": true
+    },
+    {
+      "resume_id": "bob_backend",
+      "question": "What databases and technologies did Bob Martinez use at CloudScale Inc?",
+      "expected_keywords": ["Go", "PostgreSQL", "Redis"],
+      "ground_truth_facts": ["Go", "PostgreSQL", "Redis", "gRPC"],
+      "is_unanswerable": false
+    },
+    {
+      "resume_id": "bob_backend",
+      "question": "What is Bob Martinez's education background?",
+      "expected_keywords": ["University of Texas at Austin", "2019"],
+      "ground_truth_facts": ["B.S. in Software Engineering", "University of Texas at Austin"],
+      "is_unanswerable": false
+    },
+    {
+      "resume_id": "bob_backend",
+      "question": "What is Bob Martinez's home street address?",
+      "expected_keywords": [],
+      "ground_truth_facts": [],
+      "is_unanswerable": true
+    }
+  ]
+}

@@ -174,3 +174,35 @@ def test_embedding_failure_returns_502(api_client: TestClient, monkeypatch: pyte
     )
     assert res.status_code == 502
     assert res.json()["status_code"] == 502
+
+
+def test_insufficient_context_and_citations_via_api(api_client: TestClient):
+    pdf_bytes = make_pdf_bytes(["Alice Johnson\nSkills: Python, FastAPI, ChromaDB."])
+    upload_res = api_client.post(
+        "/upload",
+        files={"file": ("alice_cv.pdf", pdf_bytes, "application/pdf")},
+    )
+    doc_id = upload_res.json()["document_id"]
+
+    # Supported question -> citations present, insufficient_context=False
+    ok_res = api_client.post(
+        f"/documents/{doc_id}/query",
+        json={"question": "What Python skills does Alice have?"},
+    )
+    assert ok_res.status_code == 200
+    ok_data = ok_res.json()
+    assert ok_data["insufficient_context"] is False
+    assert ok_data["sources"][0]["filename"] == "alice_cv.pdf"
+    assert ok_data["sources"][0]["page_number"] == 1
+    assert ok_data["sources"][0]["chunk_index"] == 0
+
+    # Absent information -> insufficient_context=True, no fabricated citations
+    missing_res = api_client.post(
+        f"/documents/{doc_id}/query",
+        json={"question": "What is the candidate's current salary?"},
+    )
+    assert missing_res.status_code == 200
+    missing_data = missing_res.json()
+    assert missing_data["insufficient_context"] is True
+    assert missing_data["sources"] == []
+    assert "not available" in missing_data["answer"].lower()

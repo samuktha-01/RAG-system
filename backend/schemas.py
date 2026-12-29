@@ -25,12 +25,14 @@ class QueryRequest(BaseModel):
 
 
 class SourceChunk(BaseModel):
-    """Metadata and text snippet for a retrieved resume chunk."""
+    """Traceable citation and text snippet for a retrieved resume chunk."""
 
     chunk_id: str | None = None
+    filename: str | None = None
     page_number: int | None = None
     chunk_index: int | None = None
     text: str
+    score: float | None = None
 
 
 class QueryResponse(BaseModel):
@@ -41,6 +43,8 @@ class QueryResponse(BaseModel):
     context: list[str]
     answer: str
     sources: list[SourceChunk] = Field(default_factory=list)
+    insufficient_context: bool = False
+    confidence_score: float | None = None
 
 
 class ErrorResponse(BaseModel):
