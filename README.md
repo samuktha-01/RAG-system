@@ -1,36 +1,36 @@
 # AI Resume Assistant (RAG System)
 
-A Retrieval-Augmented Generation (RAG) application for uploading PDF resumes, indexing their content into a persistent vector database, and answering natural-language questions grounded strictly in the uploaded resume text.
+A Retrieval-Augmented Generation (RAG) application for uploading PDF resumes, indexing their content into a persistent vector database with document-level isolation, and answering natural-language questions grounded strictly in the uploaded resume text.
 
 ---
 
 ## Project Overview
 
 ### What the Project Does
-**AI Resume Assistant** extracts text from PDF resumes, splits the text into fixed-size chunks, generates vector embeddings using Google's `gemini-embedding-001` model, stores those embeddings in a local ChromaDB collection, and answers user questions by retrieving the most relevant resume chunks and passing them as context to Google's `gemini-3.5-flash` model.
+**AI Resume Assistant** extracts and cleans text page-by-page from PDF resumes using PyMuPDF, splits the text along natural paragraph/sentence boundaries with overlap, generates vector embeddings using Google's `gemini-embedding-001` model, stores each chunk with a unique `document_id` and rich metadata in a local ChromaDB collection, and answers user questions by retrieving only the chunks belonging to the requested resume and passing them to Google's `gemini-3.5-flash` model.
 
 The repository provides two independent entry points over the same core RAG pipeline:
-1. **FastAPI REST API** (`backend/main.py`) for programmatic PDF ingestion and question answering.
+1. **FastAPI REST API** (`backend/main.py`) for validated PDF ingestion and document-isolated question answering.
 2. **Streamlit Web Application** (`backend/streamlit_app.py`) for interactive PDF upload, progress tracking, Q&A, and source-chunk inspection.
 
 ### Problem It Solves & Why RAG Is Used
-Resumes vary widely in layout and length, and passing an entire document into an LLM prompt on every query increases token usage and can dilute focus. By using **Retrieval-Augmented Generation (RAG)**:
-- Only the top-`k` (`k = 3`) semantically relevant chunks are retrieved per query and injected into the prompt.
+Resumes vary widely in layout and length, and passing an entire document into an LLM prompt on every query increases token usage and can dilute focus. By using **Retrieval-Augmented Generation (RAG)** with **document-level isolation**:
+- Multiple resumes can be uploaded and stored in ChromaDB without ID collisions or cross-resume data leakage.
+- Only the top-`k` (`k = 3`) semantically relevant chunks from the target `document_id` are retrieved per query and injected into the prompt.
 - The LLM is explicitly instructed to answer **only** from the retrieved resume context and to state when information is unavailable, reducing hallucinations.
-- Embeddings are persisted locally in ChromaDB (`./chroma_db`), avoiding re-embedding the document for every question.
+- Embeddings are persisted locally in ChromaDB (`./chroma_db`), preserving existing records across restarts.
 
 ---
 
 ## Key Features
 
-- **PDF Resume Ingestion:** Upload `.pdf` resumes via the Streamlit UI or `POST /upload` API endpoint, with page-by-page text extraction using `PyPDF2.PdfReader`.
-- **Fixed-Size Text Chunking:** Splits extracted resume text into 500-character segments (`chunk_text`).
-- **Google GenAI Embeddings:** Generates dense vector representations using `gemini-embedding-001` via the `google-genai` SDK.
-- **Persistent Vector Storage:** Stores document chunks and embeddings in a local ChromaDB `PersistentClient` (`./chroma_db`, collection `resume_collection`).
-- **Semantic Top-K Retrieval:** Converts user questions into embeddings and queries ChromaDB for the top 3 matching chunks (`top_k=3`).
-- **Grounded Answer Generation:** Uses `gemini-3.5-flash` with a constrained prompt so answers rely solely on retrieved resume context.
-- **Source Context Attribution:** Returns retrieved chunks in the `/search` API response and displays them in an expandable **View Source Context** panel in Streamlit.
-- **Dual Interface:** Supports both a REST API (FastAPI + Uvicorn) and an interactive web UI (Streamlit).
+- **Unique Document & Chunk Identification:** Assigns a UUID `document_id` per uploaded resume and globally unique chunk IDs (`{document_id}_chunk_{chunk_index}`), storing `document_id`, `filename`, `page_number`, and `chunk_index` in ChromaDB metadata.
+- **Document-Specific Retrieval:** Filters ChromaDB queries by `where={"document_id": document_id}`, validates document existence (`404` if missing), and never falls back to global retrieval when `document_id` is omitted.
+- **Robust PDF Extraction (`PyMuPDF`):** Page-by-page text extraction with page number preservation, whitespace normalization, empty-page detection, and explicit handling for corrupted, password-protected, empty, and scanned (no-text) PDFs.
+- **Recursive Text Chunking with Overlap:** Uses `RecursiveCharacterTextSplitter` (`CHUNK_SIZE = 700`, `CHUNK_OVERLAP = 100`) to split along paragraph, line, sentence, and word boundaries while deduplicating identical chunks.
+- **Strict API Validation & Error Handling:** Validates `.pdf` extension, MIME type, `%PDF-` signature, non-empty payload, and max upload size (`MAX_UPLOAD_SIZE_BYTES`), returning standardized JSON error responses (`400`, `404`, `413`, `415`, `422`, `502`, `503`).
+- **Structured Logging:** Emits JSON operational logs (`backend/logging_config.py`) without exposing resume text or personal information.
+- **Automated Test Suite (`pytest`):** 23 unit and API integration tests using `FastAPI TestClient`, isolated temporary ChromaDB directories, and mocked Gemini calls.
 
 ---
 
@@ -38,70 +38,63 @@ Resumes vary widely in layout and length, and passing an entire document into an
 
 | Category | Technology | Usage in Repository |
 | :--- | :--- | :--- |
-| **Programming Language** | Python | Core backend, services, API, and UI |
-| **Backend Framework** | FastAPI, Uvicorn | REST API (`backend/main.py`) and ASGI server (`requirements.txt`) |
+| **Programming Language** | Python 3.12 | Core backend, services, API, UI, and tests |
+| **Backend Framework** | FastAPI, Uvicorn | REST API (`backend/main.py`) and ASGI server |
 | **Frontend Framework** | Streamlit | Interactive web UI (`backend/streamlit_app.py`) |
 | **LLM Provider & Model** | Google GenAI (`google-genai`), `gemini-3.5-flash` | Grounded answer generation (`backend/rag_service.py`) |
 | **Embedding Model** | Google GenAI (`google-genai`), `gemini-embedding-001` | Chunk and query vector embeddings (`backend/embedding_service.py`) |
-| **Vector Database** | ChromaDB (`chromadb`) | Persistent local vector storage and similarity search (`backend/vector_store.py`) |
-| **Document Processing** | PyPDF2 (`PdfReader`) | Page-by-page PDF text extraction (`backend/main.py`, `backend/streamlit_app.py`) |
-| **API Utilities** | `python-multipart` | Multipart file upload support for FastAPI (`requirements.txt`) |
-| **Configuration** | `python-dotenv` | Loading `GEMINI_API_KEY` from `.env` (`embedding_service.py`, `rag_service.py`) |
+| **Vector Database** | ChromaDB (`chromadb`) | Persistent local vector storage and metadata-filtered search (`backend/vector_store.py`) |
+| **Document Processing** | PyMuPDF (`pymupdf`) | Page-by-page PDF text extraction and validation (`backend/pdf_extractor.py`) |
+| **Validation & Schemas** | Pydantic (`pydantic`), `python-multipart` | Request/response models (`backend/schemas.py`) and multipart upload parsing |
+| **Configuration** | `python-dotenv` | Environment-based configuration (`backend/config.py`) |
+| **Testing** | `pytest`, `httpx` (via `TestClient`) | Automated unit and API integration tests (`backend/tests/`) |
 
 ---
 
 ## RAG Architecture & Data Flow
 
-The application implements a modular RAG pipeline across dedicated service files. Both `main.py` and `streamlit_app.py` orchestrate these modules directly (the Streamlit app calls the Python service functions directly rather than making HTTP requests to FastAPI).
-
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│                        1. DOCUMENT INGESTION                         │
-│  FastAPI POST /upload (main.py)  OR  Streamlit UI (streamlit_app.py) │
+│                        1. UPLOAD & VALIDATION                        │
+│  POST /upload (main.py + validators.py) OR Streamlit (streamlit_app) │
+│  Checks: .pdf ext, MIME type, non-empty, max size, %PDF- signature   │
 └──────────────────────────────────┬───────────────────────────────────┘
-                                   │ PDF file
+                                   │ valid PDF bytes
                                    ▼
 ┌──────────────────────────────────────────────────────────────────────┐
-│                     2. TEXT EXTRACTION & CHUNKING                    │
-│  PyPDF2.PdfReader -> page.extract_text() -> chunk_text(chunk_size=500│
+│                  2. PDF EXTRACTION & TEXT CLEANING                   │
+│  extract_pages_from_pdf() (PyMuPDF) -> clean_text() per page         │
+│  Detects: empty, corrupted, password-protected, and scanned PDFs     │
 └──────────────────────────────────┬───────────────────────────────────┘
-                                   │ list[str] chunks (non-overlapping)
+                                   │ list[ExtractedPage(page_number, text)]
                                    ▼
 ┌──────────────────────────────────────────────────────────────────────┐
-│                       3. EMBEDDING GENERATION                        │
-│  generate_embedding(chunk) -> gemini-embedding-001 (google-genai)    │
+│                3. RECURSIVE CHUNKING & METADATA TAGGING              │
+│  chunk_pages() -> RecursiveCharacterTextSplitter (700 / 100 overlap) │
+│  Assigns: {document_id}_chunk_{i} + {document_id, filename, page, i} │
 └──────────────────────────────────┬───────────────────────────────────┘
-                                   │ list[list[float]] vectors
+                                   │ chunk records
                                    ▼
 ┌──────────────────────────────────────────────────────────────────────┐
-│                         4. VECTOR STORAGE                            │
+│                  4. EMBEDDING & VECTOR STORAGE                       │
+│  generate_embedding() (gemini-embedding-001)                         │
 │  store_embeddings() -> ChromaDB PersistentClient ("resume_collection")│
 └──────────────────────────────────────────────────────────────────────┘
 
 ┌──────────────────────────────────────────────────────────────────────┐
-│                        5. QUERY & RETRIEVAL                          │
-│  User Question -> generate_embedding(question) -> search_embeddings() │
-│  ChromaDB collection.query(..., n_results=3) -> top 3 chunks         │
+│                   5. DOCUMENT-ISOLATED RETRIEVAL                     │
+│  POST /documents/{document_id}/query  (or POST /search)              │
+│  Validates document_exists(document_id) -> 404 if missing            │
+│  collection.query(..., where={"document_id": document_id}, n=3)      │
 └──────────────────────────────────┬───────────────────────────────────┘
-                                   │ "\n\n".join(relevant_chunks)
+                                   │ top-k chunks for document_id only
                                    ▼
 ┌──────────────────────────────────────────────────────────────────────┐
-│                      6. PROMPT & ANSWER GENERATION                   │
-│  generate_answer(question, context) -> gemini-3.5-flash              │
-│  Returns grounded answer + retrieved source chunks                   │
+│                 6. CONTEXT & GROUNDED GENERATION                     │
+│  build_context(chunks) -> generate_answer(question, context)         │
+│  gemini-3.5-flash -> returns answer + context + source metadata      │
 └──────────────────────────────────────────────────────────────────────┘
 ```
-
-### Component-by-Component Details
-
-1. **Document Ingestion & Supported Formats:** Accepts PDF files only (`type=["pdf"]` in Streamlit; `UploadFile = File(...)` parsed by `PdfReader` in FastAPI).
-2. **Text Extraction:** Iterates through `reader.pages` with `PyPDF2.PdfReader` and concatenates non-empty `page.extract_text()` strings. No text cleaning or normalization is applied.
-3. **Chunking & Overlap Strategy:** `chunk_text(text, chunk_size=500)` slices `text[i:i + chunk_size]` with step `chunk_size` (non-overlapping, 0-character overlap).
-4. **Embedding Generation:** `generate_embedding(text)` calls `client.models.embed_content(model="gemini-embedding-001", contents=text)` and returns `response.embeddings[0].values`. In `streamlit_app.py`, a `time.sleep(2)` pause is placed between chunk embedding requests while updating `st.progress`.
-5. **Vector Database & Storage:** `chromadb.PersistentClient(path="./chroma_db")` initializes or loads the `"resume_collection"` collection. `store_embeddings(chunks, embeddings)` stores chunks with sequential IDs `chunk_0`, `chunk_1`, ..., `chunk_{n-1}`.
-6. **Similarity Search & Retrieval Strategy:** `search_embeddings(query_embedding, top_k=3)` executes `collection.query(query_embeddings=[query_embedding], n_results=top_k)` and extracts `results["documents"][0]`.
-7. **Context Construction & Prompt Engineering:** Retrieved chunks are joined with `"\n\n".join(relevant_chunks)` and injected into a prompt in `generate_answer(question, context)` that instructs `gemini-3.5-flash` to act as an AI Resume Assistant and answer strictly from the provided context.
-8. **Source Attribution:** Both `/search` and the Streamlit UI expose the exact retrieved chunks (`relevant_chunks`) alongside the generated answer.
 
 ---
 
@@ -109,29 +102,30 @@ The application implements a modular RAG pipeline across dedicated service files
 
 ```text
 RAG-system/
+├── README.md
 └── backend/
-    ├── .env                  # Local environment variables (gitignored; contains GEMINI_API_KEY)
+    ├── .env                  # Local environment variables (gitignored; GEMINI_API_KEY)
     ├── .gitignore            # Ignores venv/, .env, __pycache__/, *.pyc, chroma_db/
     ├── requirements.txt      # Python package dependencies
-    ├── main.py               # FastAPI application entry point and REST endpoints
+    ├── config.py             # Environment-based configuration constants
+    ├── logging_config.py     # Structured JSON logger (no PII / resume text logged)
+    ├── schemas.py            # Pydantic request, response, and error schemas
+    ├── validators.py         # PDF upload validation (ext, MIME, size, signature)
+    ├── pdf_extractor.py      # PyMuPDF extraction, text cleaning, custom exceptions
+    ├── chunking.py           # RecursiveCharacterTextSplitter and page-aware chunking
+    ├── embedding_service.py  # Lazy Google GenAI client & embedding generation
+    ├── vector_store.py       # ChromaDB persistent client, unique IDs, filtered search
+    ├── rag_service.py        # Context builder, prompt template, Gemini generation
+    ├── main.py               # FastAPI application, endpoints, and exception handlers
     ├── streamlit_app.py      # Streamlit web UI entry point
-    ├── chunking.py           # Fixed-size text chunking utility
-    ├── embedding_service.py  # Google GenAI embedding client and helper
-    ├── vector_store.py       # ChromaDB persistent client, storage, and query helpers
-    ├── rag_service.py        # Prompt construction and Gemini answer generation
-    └── chroma_db/            # Local ChromaDB SQLite & vector index files (gitignored)
+    ├── chroma_db/            # Local ChromaDB SQLite & vector index (gitignored)
+    └── tests/                # Pytest suite (isolated tmp_path DB + mocked Gemini)
+        ├── conftest.py
+        ├── test_api.py
+        ├── test_chunking.py
+        ├── test_pdf_extractor.py
+        └── test_vector_store.py
 ```
-
-### Key Modules & Functions
-
-| File | Symbol(s) | Responsibility |
-| :--- | :--- | :--- |
-| `backend/main.py` | `app`, `home()`, `upload_resume()`, `search_resume()` | Exposes FastAPI endpoints for health check, PDF upload/indexing, and RAG search. |
-| `backend/streamlit_app.py` | Streamlit UI & `st.session_state` | Provides sidebar PDF upload, progress bar, question input, answer display, and source context expander. |
-| `backend/chunking.py` | `chunk_text(text, chunk_size=500)` | Splits input text into a `list[str]` of 500-character non-overlapping chunks. |
-| `backend/embedding_service.py` | `client`, `generate_embedding(text)` | Loads `GEMINI_API_KEY` via `dotenv`, initializes `genai.Client`, and generates embeddings with `gemini-embedding-001`. |
-| `backend/vector_store.py` | `client`, `collection`, `store_embeddings(chunks, embeddings)`, `search_embeddings(query_embedding, top_k=3)` | Manages `PersistentClient(path="./chroma_db")` and `"resume_collection"` for adding and querying embeddings. |
-| `backend/rag_service.py` | `client`, `generate_answer(question, context)` | Builds the grounded resume prompt and calls `gemini-3.5-flash` via `client.models.generate_content`. |
 
 ---
 
@@ -139,7 +133,7 @@ RAG-system/
 
 ### `GET /`
 Health check endpoint.
-- **Response:**
+- **Response (`200 OK`):**
   ```json
   {
     "message": "AI Resume Assistant API is running"
@@ -147,52 +141,75 @@ Health check endpoint.
   ```
 
 ### `POST /upload`
-Uploads a PDF resume, extracts text, chunks it, generates embeddings, and stores them in ChromaDB.
-- **Request:** `multipart/form-data` with field `file` (`UploadFile`, PDF).
-- **Response:**
+Validates and processes an uploaded PDF resume, returning concise indexing metadata.
+- **Request:** `multipart/form-data` with field `file` (`UploadFile`, `.pdf`).
+- **Response (`201 Created`):**
   ```json
   {
+    "document_id": "550e8400-e29b-41d4-a716-446655440000",
     "filename": "resume.pdf",
-    "pages": 2,
-    "text": "...",
-    "chunks": ["..."],
-    "chunk_count": 6,
-    "embedding_count": 6
+    "status": "processed",
+    "total_pages": 2,
+    "total_chunks": 5
   }
   ```
+- **Error Status Codes:** `400` (empty/corrupted/password-protected PDF), `413` (exceeds `MAX_UPLOAD_SIZE_BYTES`), `415` (non-PDF extension, MIME type, or signature), `422` (scanned PDF with no extractable text), `502` (Gemini API failure), `503` (ChromaDB failure).
+
+### `POST /documents/{document_id}/query`
+Queries a specific uploaded resume using its unique `document_id`.
+- **Request Body (`application/json`):**
+  ```json
+  {
+    "question": "What are the candidate's technical skills?"
+  }
+  ```
+- **Response (`200 OK`):**
+  ```json
+  {
+    "document_id": "550e8400-e29b-41d4-a716-446655440000",
+    "question": "What are the candidate's technical skills?",
+    "context": ["..."],
+    "answer": "...",
+    "sources": [
+      {
+        "chunk_id": "550e8400-e29b-41d4-a716-446655440000_chunk_0",
+        "page_number": 1,
+        "chunk_index": 0,
+        "text": "..."
+      }
+    ]
+  }
+  ```
+- **Error Status Codes:** `404` (document not found), `422` (invalid/empty question), `502` (Gemini failure), `503` (ChromaDB failure).
 
 ### `POST /search`
-Embeds a user question, retrieves the top 3 matching chunks from ChromaDB, and returns a Gemini-generated answer with source context.
-- **Query Parameter:** `question` (`str`)
-- **Response:**
-  ```json
-  {
-    "question": "What are my technical skills?",
-    "context": ["chunk 1...", "chunk 2...", "chunk 3..."],
-    "answer": "..."
-  }
-  ```
+Backward-compatible query endpoint requiring both `question` and `document_id` query parameters (never falls back to global retrieval).
+- **Query Parameters:** `question` (`str`), `document_id` (`str`)
+- **Response (`200 OK`):** Same `QueryResponse` schema as `POST /documents/{document_id}/query`.
 
 ---
 
 ## Configuration & Environment Variables
 
-Environment variables are loaded from `backend/.env` using `python-dotenv` (`load_dotenv()`) in both `embedding_service.py` and `rag_service.py`.
+Configured in `backend/config.py` (loaded from `backend/.env` via `python-dotenv`):
 
-| Variable | Required | Description |
+| Variable | Default | Description |
 | :--- | :--- | :--- |
-| `GEMINI_API_KEY` | Yes | Google Gemini API key used by `google.genai.Client` for `gemini-embedding-001` and `gemini-3.5-flash`. |
-
-Create `backend/.env`:
-```env
-GEMINI_API_KEY=your_gemini_api_key_here
-```
+| `GEMINI_API_KEY` | *(required)* | Google Gemini API key |
+| `CHROMA_DB_PATH` | `./chroma_db` | Path to persistent ChromaDB directory |
+| `CHROMA_COLLECTION_NAME` | `resume_collection` | ChromaDB collection name |
+| `CHUNK_SIZE` | `700` | Maximum characters per chunk |
+| `CHUNK_OVERLAP` | `100` | Overlap characters between consecutive chunks |
+| `TOP_K` | `3` | Number of chunks retrieved per query |
+| `MAX_UPLOAD_SIZE_BYTES` | `10485760` (10 MB) | Maximum allowed PDF upload size |
+| `EMBEDDING_MODEL` | `gemini-embedding-001` | Gemini embedding model |
+| `LLM_MODEL` | `gemini-3.5-flash` | Gemini generative model |
 
 ---
 
-## Setup & Usage
+## Setup, Usage & Testing
 
-All commands should be run from the `RAG-system/backend` directory so relative imports and `./chroma_db` resolve correctly.
+All commands should be run from `RAG-system/backend`.
 
 ### 1. Install Dependencies
 ```bash
@@ -210,21 +227,15 @@ pip install -r requirements.txt
 ```bash
 uvicorn main:app --reload
 ```
-The API will be available at `http://127.0.0.1:8000` (interactive docs at `http://127.0.0.1:8000/docs`).
+Interactive API docs are available at `http://127.0.0.1:8000/docs`.
 
 ### 3. Run the Streamlit Web UI
 ```bash
 streamlit run streamlit_app.py
 ```
 
----
-
-## Implementation Notes, Error Handling & Limitations
-
-- **Error Handling & Validation:**
-  - `streamlit_app.py` wraps both PDF processing/embedding and question answering in `try/except` blocks, surfacing errors via `st.error(...)` and updating `st.sidebar.status` / `st.session_state.upload_status`.
-  - `streamlit_app.py` checks for empty retrieved context (`if not context:`) and displays a warning before calling `generate_answer`.
-  - `main.py` relies on FastAPI's default exception handling and does not currently include custom `try/except` blocks or file-type validation beyond `PdfReader`.
-- **Sequential Chunk IDs:** `store_embeddings` assigns IDs as `chunk_0`, `chunk_1`, etc. Uploading a new resume into the same persistent `./chroma_db` collection without clearing it may collide with existing IDs.
-- **Rate-Limit Pacing:** `streamlit_app.py` includes `time.sleep(2)` between chunk embedding calls, whereas `main.py` embeds chunks sequentially without delay.
-- **Testing Status:** There are currently no automated unit or integration tests in the repository.
+### 4. Run Automated Tests
+Tests use isolated temporary ChromaDB directories and mocked Gemini calls (no real `GEMINI_API_KEY` required, and production `chroma_db/` is untouched):
+```bash
+pytest -v
+```
