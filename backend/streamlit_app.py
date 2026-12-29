@@ -1,11 +1,11 @@
 import streamlit as st
 import time
-from PyPDF2 import PdfReader
 
-from chunking import chunk_text
+from chunking import chunk_pages
 from embedding_service import generate_embedding
-from vector_store import store_embeddings, search_embeddings
-from rag_service import generate_answer
+from pdf_extractor import extract_pages_from_pdf
+from vector_store import generate_document_id, store_embeddings, search_embeddings
+from rag_service import build_context, generate_answer
 
 
 # --------------------------------------------------
@@ -96,6 +96,9 @@ if "upload_status" not in st.session_state:
 if "resume_filename" not in st.session_state:
     st.session_state.resume_filename = None
 
+if "document_id" not in st.session_state:
+    st.session_state.document_id = None
+
 if "resume_text" not in st.session_state:
     st.session_state.resume_text = None
 
@@ -156,19 +159,12 @@ if uploaded_file is not None:
 
                 st.write("📖 Reading PDF...")
 
-                reader = PdfReader(uploaded_file)
-
-                text = ""
-
-                for page in reader.pages:
-
-                    page_text = page.extract_text()
-
-                    if page_text:
-                        text += page_text
+                file_bytes = uploaded_file.getvalue()
+                extraction = extract_pages_from_pdf(file_bytes)
+                text = extraction.full_text
 
                 st.write(
-                    f"✅ Extracted text from {len(reader.pages)} pages"
+                    f"✅ Extracted text from {extraction.total_pages} pages"
                 )
 
 
@@ -178,7 +174,15 @@ if uploaded_file is not None:
 
                 st.write("✂️ Chunking text...")
 
-                chunks = chunk_text(text)
+                document_id = generate_document_id()
+                chunk_records = chunk_pages(
+                    pages=extraction.pages,
+                    document_id=document_id,
+                    filename=uploaded_file.name,
+                )
+                chunks = [record["text"] for record in chunk_records]
+                chunk_ids = [record["id"] for record in chunk_records]
+                metadatas = [record["metadata"] for record in chunk_records]
 
                 st.write(
                     f"✅ Created {len(chunks)} chunks"
@@ -221,8 +225,12 @@ if uploaded_file is not None:
                 )
 
                 store_embeddings(
-                    chunks,
-                    embeddings
+                    chunks=chunks,
+                    embeddings=embeddings,
+                    metadatas=metadatas,
+                    ids=chunk_ids,
+                    document_id=document_id,
+                    filename=uploaded_file.name,
                 )
 
                 st.write(
@@ -236,6 +244,7 @@ if uploaded_file is not None:
 
                 st.session_state.resume_uploaded = True
                 st.session_state.upload_status = "success"
+                st.session_state.document_id = document_id
                 st.session_state.resume_filename = uploaded_file.name
                 st.session_state.resume_text = text
                 st.session_state.chunks = chunks
@@ -361,7 +370,8 @@ with col1:
 
                         results = search_embeddings(
                             question_embedding,
-                            top_k=3
+                            top_k=3,
+                            document_id=st.session_state.document_id,
                         )
 
 
@@ -386,7 +396,7 @@ with col1:
                         # CREATE CONTEXT
                         # ----------------------------------
 
-                        context = "\n\n".join(
+                        context = build_context(
                             relevant_chunks
                         )
 

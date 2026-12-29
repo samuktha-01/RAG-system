@@ -1,8 +1,11 @@
 fastapi
 uvicorn
 PyPDF2
+pymupdf
 google-genai
 chromadb
 streamlit
 python-dotenv
 python-multipart
+pydantic
+pytest
